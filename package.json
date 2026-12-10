@@ -1,0 +1,12 @@
+{
+  "name": "piece-receive-window",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "短曲接收窗：演奏者收曲进度监视（增量解析 / 断点续传 / 终曲导出闸门）",
+  "scripts": {
+    "start": "node src/server.js",
+    "samples": "node scripts/make-samples.js",
+    "test": "node --expose-gc --test test/*.test.js"
+  }
+}
