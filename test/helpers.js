@@ -31,3 +31,7 @@ export function pendingBytesAt(k) {
   if (k < HEADER_LEN) return k;
   return (k - HEADER_LEN) % RECORD_LEN;
 }
+
+export function loadJson(name) {
+  return JSON.parse(readFileSync(path.join(SAMPLES, name), 'utf8'));
+}

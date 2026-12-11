@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { createParser } from './format.js';
 import { verifyBidirectional } from './verify.js';
 import { buildPlayable } from './playable.js';
+import { RecordingAudit } from './audit.js';
 
 const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 export const midiName = (pitch) => NAMES[pitch % 12] + (Math.floor(pitch / 12) - 1);
@@ -10,7 +11,7 @@ export const midiName = (pitch) => NAMES[pitch % 12] + (Math.floor(pitch / 12) -
 // 状态机：receiving（待收）→ complete（收全）/ error。
 // 最后一个音符补齐但没收到闭合标记时仍是 receiving：拍位可回看，导出拒绝。
 export class ReceiveSession extends EventEmitter {
-  constructor({ pieceId, title, monitorSilent = false }) {
+  constructor({ pieceId, title, monitorSilent = false, recordings = null }) {
     super();
     this.pieceId = pieceId;
     this.title = title;
@@ -21,6 +22,8 @@ export class ReceiveSession extends EventEmitter {
     this.closed = false;
     this._playable = null;
     this._receivedCache = null;
+    // 双机位录音索引 → 增量缺段核查。只登记、不跨段：新确认的事件逐条并入。
+    this.audit = recordings ? new RecordingAudit(recordings) : null;
   }
 
   feed(chunk) {
@@ -30,8 +33,37 @@ export class ReceiveSession extends EventEmitter {
     this.receivedLen += chunk.length;
     this._receivedCache = null;
     const fresh = this.parser.push(chunk);
+    if (this.audit && fresh.length) this.audit.addEvents(fresh);
     this.emit('progress', this.snapshot());
     return fresh;
+  }
+
+  // 缺段核查快照；未配录音索引时返回 null，前端据此隐藏核查块。
+  get auditSnapshot() {
+    return this.audit ? this.audit.snapshot(this.auditParserState()) : null;
+  }
+
+  // 完整核查报告（含逐段台账）。同一解析状态内缓存，流式高频快照不重复构建。
+  auditReport() {
+    if (!this.audit) return null;
+    const p = this.parser;
+    const sig = `${p.events.length}:${p.ended}:${p.error}:${p.pendingBytes}`;
+    if (this._auditReportSig !== sig) {
+      this._auditReport = this.audit.snapshot(this.auditParserState());
+      this._auditReportSig = sig;
+    }
+    return this._auditReport;
+  }
+
+  auditParserState() {
+    const p = this.parser;
+    return {
+      ended: p.ended,
+      error: p.error,
+      pendingBytes: p.pendingBytes,
+      confirmedTicks: p.confirmedTicks,
+      header: p.header,
+    };
   }
 
   get received() {
@@ -93,7 +125,22 @@ export class ReceiveSession extends EventEmitter {
       pendingBytes: p.pendingBytes,
       error: p.error,
       final: null,
+      audit: null,
     };
+    const report = this.auditReport();
+    if (report) {
+      snap.audit = {
+        status: report.status,
+        canIssueOrders: report.canIssueOrders,
+        pendingSegment: report.pendingSegment,
+        counts: report.counts,
+        orders: report.orders.length,
+        provisional: report.provisional.length,
+        evidence: report.evidence.length,
+        measuresToReRecord: report.measuresToReRecord,
+        cameras: report.cameras,
+      };
+    }
     if (p.ended && header) {
       const end = events[events.length - 1];
       const lastBeat = events.length > 1 ? events[events.length - 2] : null;
@@ -127,6 +174,9 @@ export class ReceiveSession extends EventEmitter {
     this.chunks = [];
     this._receivedCache = null;
     this._playable = null;
+    this._auditReport = null;
+    this._auditReportSig = null;
+    this.audit = null;
     this.removeAllListeners();
   }
 }

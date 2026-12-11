@@ -55,6 +55,34 @@ function buildCard(meta) {
   notice.hidden = true;
   root.append(notice);
 
+  // 录制缺段核查块：仅对配了双机位录音索引的曲目显示。
+  const auditBox = el('div', 'audit');
+  auditBox.hidden = true;
+  auditBox.append(el('h3', null, '录制缺段核查'));
+  const auditStatus = el('p', 'audit-status');
+  const auditMeters = el('div', 'audit-meters');
+  const mkAuditMeter = (label) => {
+    const box = el('div', 'audit-meter');
+    box.append(el('label', null, label));
+    const v = el('strong', null, '—');
+    box.append(v);
+    auditMeters.append(box);
+    return v;
+  };
+  const aRests = mkAuditMeter('真实休止（不报缺）');
+  const aCovered = mkAuditMeter('双机有效');
+  const aSingle = mkAuditMeter('单机缺声（可佐证）');
+  const aDual = mkAuditMeter('双机缺录（补录单）');
+  auditBox.append(auditMeters);
+  auditStatus.textContent = '';
+  auditBox.append(auditStatus);
+  const ordersBox = el('div', 'audit-orders');
+  auditBox.append(ordersBox);
+  const auditView = el('pre', 'export-view');
+  auditView.hidden = true;
+  auditBox.append(auditView);
+  root.append(auditBox);
+
   const finalBox = el('div', 'final');
   finalBox.hidden = true;
   finalBox.append(el('h3', null, '完整终曲状态'));
@@ -84,6 +112,7 @@ function buildCard(meta) {
     ['open', '打开接收窗'],
     ['reconnect', '重连'],
     ['retransmit', '补传缺失字节'],
+    ['audit', '查看缺段表'],
     ['play', '播放'],
     ['export', '导出'],
     ['close', '关闭'],
@@ -101,6 +130,7 @@ function buildCard(meta) {
     els: {
       pill, measure, pending, beats, pendingBytes, monitor, deliverable,
       notice, finalBox, totalMeasures, noteSeq, finalBeat, endEvent, exportView, btns,
+      auditBox, auditStatus, aRests, aCovered, aSingle, aDual, ordersBox, auditView,
     },
   };
 }
@@ -148,7 +178,53 @@ function render(id, snap) {
   els.btns.play.disabled = !open || snap.status !== 'complete';
   els.btns.export.disabled = !open || snap.status !== 'complete';
   els.btns.close.disabled = !open;
+  els.btns.audit.disabled = !open || !snap.audit;
+
+  renderAudit(card, snap.audit);
 }
+
+function renderAudit(card, audit) {
+  const { els } = card;
+  els.auditBox.hidden = !audit;
+  if (!audit) return;
+
+  const c = audit.counts;
+  els.aRests.textContent = String(c.intentionalRests);
+  els.aCovered.textContent = String(c.covered);
+  els.aSingle.textContent = String(c.singleSource);
+  els.aDual.textContent = String(c.bothMissing);
+  els.aDual.className = c.bothMissing > 0 ? 'bad' : 'ok';
+
+  if (audit.status === 'sealed') {
+    els.auditStatus.className = 'audit-status sealed';
+    els.auditStatus.textContent =
+      `谱流已封口：派 ${audit.orders} 张补录单，涉及第 ${audit.measuresToReRecord.join('、') || '—'} 小节；` +
+      `${audit.evidence} 段单机缺声可拉另一机位音轨佐证。`;
+    els.ordersBox.replaceChildren(...auditOrderRows(audit));
+  } else if (audit.status === 'error') {
+    els.auditStatus.className = 'audit-status error';
+    els.auditStatus.textContent = '谱流解析错误，缺段核查停用。';
+    els.ordersBox.replaceChildren();
+  } else {
+    const ps = audit.pendingSegment;
+    els.auditStatus.className = 'audit-status pending';
+    els.auditStatus.textContent =
+      `待核：谱流尚未封口（第 ${ps?.measure ?? '?'} 小节起，` +
+      `${ps?.pendingBytes ?? 0} B 半截缓冲），暂不派单；` +
+      `已有 ${audit.provisional} 段候补。`;
+    els.ordersBox.replaceChildren();
+  }
+}
+
+function auditOrderRows(audit) {
+  if (audit.orders === 0) return [el('p', 'audit-empty', '无补录单：所有有效演奏段至少一机位录到声音。')];
+  const rows = [];
+  for (const m of audit.measuresToReRecord) {
+    rows.push(el('span', 'measure-chip', `第 ${m} 小节`));
+  }
+  return rows;
+}
+
 
 function closeStream(id) {
   const card = cards.get(id);
@@ -198,6 +274,15 @@ async function onAction(id, act) {
     await api(`/api/pieces/${id}/retransmit`, 'POST');
   } else if (act === 'play') {
     await play(id);
+  } else if (act === 'audit') {
+    const { ok, data } = await api(`/api/pieces/${id}/audit`);
+    const view = card.els.auditView;
+    view.hidden = false;
+    if (!ok) {
+      view.textContent = `缺段表不可用：${data.error ?? '未知原因'}`;
+      return;
+    }
+    view.textContent = formatAudit(data);
   } else if (act === 'export') {
     const { ok, data } = await api(`/api/pieces/${id}/export`);
     const view = card.els.exportView;
@@ -213,6 +298,36 @@ async function onAction(id, act) {
     const { data } = await api(`/api/pieces/${id}`);
     render(id, data);
   }
+}
+
+function formatAudit(report) {
+  const lines = [];
+  const head = report.status === 'sealed'
+    ? `谱流已封口 · 补录单 ${report.orders.length} 张 · 单机佐证 ${report.evidence.length} 段`
+    : `待核（谱流未封口）· 候补 ${report.provisional.length} 段 · 暂不派单`;
+  lines.push(head);
+  if (report.measuresToReRecord.length) {
+    lines.push(`需补录小节：第 ${report.measuresToReRecord.join('、')} 小节`);
+  }
+  lines.push('');
+  lines.push('小节  时标(ticks)       判定         缺声机位  佐证音轨');
+  for (const e of report.entries) {
+    if (e.type === 'rest') continue; // 真实休止不刷屏
+    const span = `[${e.tickStart}, ${e.tickEnd})`.padEnd(17);
+    const verdict = ({
+      covered: '双机有效',
+      'single-source': '单机缺声',
+      'both-missing': '双机缺录',
+    })[e.verdict] ?? e.verdict;
+    const miss = (e.missingOn.join(',') || '—').padEnd(9);
+    const ev = e.evidence
+      ? `${e.evidence.label} [${e.evidence.range.start}, ${e.evidence.range.end})`
+      : '—';
+    lines.push(`${String(e.measure).padEnd(5)} ${span} ${verdict.padEnd(11)} ${miss} ${ev}`);
+  }
+  lines.push('');
+  lines.push(`真实休止 ${report.counts.intentionalRests} 段：按谱面依停，一律不计缺录。`);
+  return lines.join('\n');
 }
 
 async function boot() {

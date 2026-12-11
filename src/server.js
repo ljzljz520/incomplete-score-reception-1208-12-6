@@ -129,6 +129,14 @@ const server = http.createServer(async (req, res) => {
           return sendJson(res, 409, { error: e.message, code: e.code });
         }
       }
+      if (req.method === 'GET' && action === 'audit') {
+        if (!meta.recordings) return sendJson(res, 404, { error: 'no recording index for this piece' });
+        const s = store.get(id);
+        if (!s || s.closed) return sendJson(res, 409, { error: 'window not open' });
+        const report = s.auditReport();
+        if (!report) return sendJson(res, 404, { error: 'no recording index for this piece' });
+        return sendJson(res, 200, report);
+      }
       if (req.method === 'GET' && action === 'stream') {
         res.writeHead(200, {
           'Content-Type': 'text/event-stream',

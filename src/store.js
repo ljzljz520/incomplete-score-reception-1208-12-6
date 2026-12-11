@@ -21,6 +21,7 @@ export class PieceStore {
       pieceId: id,
       title: meta.title,
       monitorSilent: meta.monitorSilent,
+      recordings: meta.recordings ?? null,
     });
     this.sessions.set(id, session);
     return session;

@@ -4,10 +4,11 @@ import { fileURLToPath } from 'node:url';
 
 export const SAMPLE_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'samples');
 
-// 四支样曲：
+// 四支单机样曲：
 // 1) 末拍带休止符的完整曲；2) 故意停在最后一条记录半截腰的残缺曲；
 // 3) 休止很长但确实结束（监听暂时无声，可交付）；
 // 4) 半个尾标后中断（监听暂时无声，未收闭合标记不可交付）。
+// 5) 缺段核查样曲：32 个真实休止 + 8 段单机缺声 + 2 段双机缺录，配双机位录音索引。
 export const CATALOG_DEFS = [
   {
     id: 'final-rest-complete',
@@ -43,6 +44,15 @@ export const CATALOG_DEFS = [
     expectComplete: false,
     blurb: '在半个尾标后中断；监听暂时无声，未收闭合标记不可交付。',
   },
+  {
+    id: 'acceptance-audit',
+    file: 'acceptance-audit.sbp',
+    title: '缺段核查 · 双机位录音',
+    monitorSilent: false,
+    expectComplete: true,
+    recordingsFile: 'rec-cameras.json',
+    blurb: '32 个真实休止与 8 段单机缺声、2 段双机缺录的有效演奏段；配 A/B 机位录音索引。',
+  },
 ];
 
 export async function loadCatalog(dir = SAMPLE_DIR) {
@@ -50,7 +60,10 @@ export async function loadCatalog(dir = SAMPLE_DIR) {
   for (const def of CATALOG_DEFS) {
     const bytes = await readFile(path.join(dir, def.file));
     const tail = def.tailFile ? await readFile(path.join(dir, def.tailFile)) : null;
-    map.set(def.id, { ...def, bytes, tail });
+    const recordings = def.recordingsFile
+      ? JSON.parse(await readFile(path.join(dir, def.recordingsFile), 'utf8'))
+      : null;
+    map.set(def.id, { ...def, bytes, tail, recordings });
   }
   return map;
 }

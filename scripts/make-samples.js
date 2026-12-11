@@ -2,7 +2,6 @@ import { writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { encodeHeader, encodeEvent, encodePiece } from '../src/format.js';
-
 const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'samples');
 await mkdir(dir, { recursive: true });
 
@@ -67,5 +66,49 @@ await writeFile(
   Buffer.concat([head4, body4, endRec.subarray(0, 2)]),
 );
 await writeFile(path.join(dir, 'half-end-marker.tail.bin'), endRec.subarray(2));
+
+// 5) 缺段核查样曲：48 条记录 = 32 个真实休止 + 16 个有效演奏段。
+//    其中 8 段只有单机缺声、2 段双机都无有效声音。
+//    配套 rec-cameras.json 给出两台机位各自「录到有效声音」的 tick 区间索引。
+const restDur = 2 * Q;
+const duality = new Set([8, 41]); // 双机都缺录的有效演奏段
+const acceptEvents = [];
+// 每 3 条一个音符：48 条记录正好 16 个音符 + 32 个休止。
+for (let i = 0; i < 48; i++) {
+  if (i % 3 === 2) {
+    acceptEvents.push({ type: 'note', pitch: 60 + (i % 12), durationTicks: Q });
+  } else {
+    acceptEvents.push({ type: 'rest', durationTicks: restDur });
+  }
+}
+acceptEvents.push({ type: 'end' });
+// 音符记录 index 是所有 i % 3 === 2：2,5,8,...47。
+const singleDrop = new Set([5, 20, 32, 44]);   // A机位缺声：4 段
+const singleDropB = new Set([11, 35, 14, 26]); // B机位缺声：4 段
+const acceptPiece = {
+  header: { pieceId: 5, beatsPerMeasure: 4, ticksPerBeat: Q, bpm: 90 },
+  events: acceptEvents,
+};
+await writeFile(path.join(dir, 'acceptance-audit.sbp'), encodePiece(acceptPiece));
+
+// 按谱面顺序累加 tick，算出每个音符段的区间，再挖掉应缺声的段。
+const noteSpans = [];
+let tick = 0;
+for (let i = 0; i < acceptEvents.length; i++) {
+  const e = acceptEvents[i];
+  if (e.type === 'note') noteSpans.push({ rec: i, start: tick, end: tick + e.durationTicks });
+  if (e.type === 'note' || e.type === 'rest') tick += e.durationTicks;
+}
+const dropA = new Set([...singleDrop, ...duality]);
+const dropB = new Set([...singleDropB, ...duality]);
+const camA = noteSpans.filter((n) => !dropA.has(n.rec)).map((n) => ({ start: n.start, end: n.end }));
+const camB = noteSpans.filter((n) => !dropB.has(n.rec)).map((n) => ({ start: n.start, end: n.end }));
+await writeFile(
+  path.join(dir, 'rec-cameras.json'),
+  JSON.stringify({
+    a: { label: 'A机位', ranges: camA },
+    b: { label: 'B机位', ranges: camB },
+  }, null, 2),
+);
 
 console.log('samples written to', dir);
